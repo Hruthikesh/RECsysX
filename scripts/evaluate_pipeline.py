@@ -7,6 +7,9 @@ users in one batch (metrics) and then one user at a time (latency).
     python scripts/evaluate_pipeline.py --use-db     # history read from PostgreSQL per request
 """
 import argparse
+import os
+import platform
+from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
@@ -26,6 +29,8 @@ def main():
     ap.add_argument("--latency-requests", type=int, default=200)
     ap.add_argument("--set", nargs="*", default=[], help="config overrides, e.g. paths.results_dir=...")
     args = ap.parse_args()
+    if args.latency_requests < 1:
+        ap.error("--latency-requests must be positive")
     cfg = load_config(overrides=args.set)
     data = RecData.load(cfg)
     tables = project_path(cfg["paths"]["results_dir"]) / "tables"
@@ -58,7 +63,7 @@ def main():
                   f"cold recall@20 {row['cold/recall@20']:.4f} diversity@10 {row['diversity@10']:.3f}")
     pipe = RecommendationPipeline.from_artifacts(cfg, data, store=store, ranker_variant="temporal")
 
-    # single-request latency (what one API call would cost), CPU
+    # In-process stage timings, excluding startup, transport and response formatting.
     rng = np.random.default_rng(0)
     lat = []
     for u in rng.choice(users, min(args.latency_requests, len(users)), replace=False):
@@ -70,6 +75,13 @@ def main():
     summary.update({"n_requests": len(lat), "history_source": "postgres" if store else "memory",
                     "retriever": pipe.retriever_key, "ranker": "xgb (temporal)", "n_candidates": pipe.n_candidates,
                     "mmr_lambda": pipe.mmr_lambda})
+    summary["benchmark"] = {
+        "os": platform.platform(), "processor": platform.processor() or "unknown",
+        "logical_cpus": os.cpu_count(), "python": platform.python_version(),
+        "versions": {p: version(p) for p in ("numpy", "pandas", "torch", "xgboost", "faiss-cpu")},
+        "k": 10, "concurrency": 1, "sample_seed": 0, "replacement": False,
+        "timer": "perf_counter", "scope": "history through reranking",
+    }
     suffix = "_db" if store else ""
     pd.DataFrame(rows).to_csv(tables / f"final_pipeline_results{suffix}.csv", index=False)
     save_json(summary, tables / f"final_pipeline_latency{suffix}.json")

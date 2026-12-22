@@ -1,32 +1,86 @@
-# RECsysX
-Recommendation & Graph Intelligence
+# RecSysX · Movie recommendation with graph learning
 
-RECsysX was built to compare conventional collaborative filtering with graph-based
-recommendation on MovieLens-1M. It checks where the graph models help, if anywhere: overall
-ranking quality, cold-start users and items, and training data that gets sparser.
+**+8.3% relative Recall@20 over hybrid retrieval** on 881 MovieLens-1M test users.
+The hybrid model scored **0.1224** and the final pipeline scored **0.1325**.
+The absolute gain was **0.0101** (paired 95% CI **[0.0060, 0.0145]**).
 
-Next to the individual models there is a two-stage pipeline:
+[Try the demo](#interactive-demo) · [Architecture](#architecture) · [Temporal leakage](#temporal-leakage-investigation) · [Latency](#latency-benchmark) · [Research report](REPORT.md)
 
-- FAISS candidate retrieval
-- a learned ranker
-- diversity re-ranking
-- PostgreSQL as the store the pipeline reads user histories from and writes recommendations to
+| Stage | Recall@20 | NDCG@10 | Genre diversity@10 |
+|---|---:|---:|---:|
+| Hybrid retrieval (three-seed mean) | 0.1224 | 0.3191 | 0.647 |
+| Hybrid + temporal XGBoost (seed 42) | 0.1329 | 0.3296 | 0.670 |
+| Hybrid + temporal XGBoost + MMR (seed 42) | **0.1325** | **0.3283** | **0.701** |
 
-The full write-up with all experiments is in [REPORT.md](REPORT.md). This README is the short
-version plus everything needed to run the code.
+The relative gain is `(0.132486 / 0.122378 − 1) × 100`. The comparison uses the
+[reported model averages](results/tables/final_results.csv) and
+[paired user results](results/tables/significance_tests.csv). The interval captures
+user variation. Repeating the entire ranking pipeline across seeds remains future work.
+Warm users gained the most (+0.0160). For the 73 sparse users the difference was
+−0.0020 and the interval included zero.
+
+## Interactive demo
+
+[Download demo.html](https://github.com/Hruthikesh/RECsysX/raw/refs/heads/main/demo.html)
+and open the saved file in a browser, or open [demo.html](demo.html) from a clone.
+It replays predictions from trained checkpoints offline. No installation or account is needed.
+
+1. Select sparse user **663**. Compare the top ten across Hybrid, XGBoost and MMR.
+   Hits rise from **4 → 5 → 6**. The arrows show each movie’s previous and current rank.
+2. Switch to cold user **3**. Hits fall from **4 → 3 → 3**. The average gain does
+   not guarantee a better list for every viewer.
+
+With [trained artifacts](#evaluation), run `python scripts/recommend.py --user 663 --k 10`
+for live inference. Add `--no-mmr` to isolate the ranker. To regenerate the browser
+snapshot, run `python scripts/build_demo.py` after reranking. The script also accepts
+`--users` followed by internal test user indices and replaces the embedded predictions.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  A["MovieLens-1M · ratings and metadata"] --> B["Time split and Parquet snapshot"]
+  B --> C["Hybrid LightGCN · IDs and content"]
+  B --> D["Historical features and model scores"]
+  B --> E["Earlier window for ranker training"]
+  C --> F["FAISS IndexFlatIP · 64 dimensions"]
+  U["Viewer ID"] --> H["History from memory or PostgreSQL"]
+  H -->|Filter rated movies| F
+  F -->|200 unseen candidates| G["Build 32 features per movie"]
+  D --> G
+  G --> X["XGBoost LambdaMART"]
+  E -->|Fitted ranker| X
+  X --> M["MMR · genre similarity · λ = 0.9"]
+  M --> L["Top 10 for demo · Top 20 for evaluation"]
+```
+
+## Why LightGCN, XGBoost and MMR?
+
+- **LightGCN finds plausible movies.** It propagates preferences through shared likes.
+  LightGCN alone beat MF-BPR by 0.0066 Recall@20. The selected hybrid adds content
+  to ID embeddings before propagation. Its small lead over plain LightGCN was
+  statistically inconclusive. Exact FAISS search works well for just 3,706 movies.
+- **XGBoost orders the shortlist.** LambdaMART learns which combinations of retrieval
+  rank, model scores, popularity and genre affinity matter within a viewer’s candidates.
+  On the same seed and candidates, temporal ranking raised Recall@20 from 0.1209 to 0.1329.
+  It cannot recover a film outside the shortlist.
+- **MMR considers the whole list.** Two individually relevant movies can have nearly
+  identical genres. Each successive pick gets a penalty for its strongest similarity
+  to an earlier pick. Validation selected λ = 0.9 under a 2% NDCG@10 loss budget.
+  On test, diversity rose from 0.670 to 0.701 while NDCG@10 fell by 0.4% relative.
 
 ## Overview
 
 - 11 recommenders trained and evaluated with one shared protocol: popularity (3 variants),
   ItemKNN, MF-BPR, two-tower, Node2Vec, GraphSAGE, GAT, LightGCN and a hybrid content + graph GNN
-- time-based split without leakage, results reported per user group (warm / sparse / cold), 3 seeds
+- global cutoff with a separate ranker leakage investigation, results reported per user group (warm / sparse / cold), 3 seeds
   and paired significance tests
 - cold-start experiments: users without history, simulated new items, and new users who reveal
   k = 0..10 ratings
 - a sparsity experiment with 100 / 50 / 20 / 10% of the training data
 - FAISS retrieval (exact, IVF, HNSW), rankers (logistic regression, XGBoost LambdaMART, listwise
   MLP), MMR diversity re-ranking, exposure analysis, error analysis
-- every number in this README and in the report is generated by a script into `results/`
+- [experiment tables](results/tables) and [run logs](results/logs) support the reported results
 
 ## Problem
 
@@ -107,28 +161,27 @@ Notebook: [01_eda.ipynb](notebooks/01_eda.ipynb). Two findings shaped the projec
 All embedding models use 64 dimensions. Each has an "unknown user" embedding trained through id
 dropout, so users without history get a learned representation instead of a random one.
 
-## Recommendation Pipeline
+## Latency benchmark
 
-```
-user id ──> PostgreSQL (or memory): rated movies
-               │
-               ▼
-        hybrid GNN user vector ──> FAISS IndexFlatIP over item vectors
-               │                     top-200 unseen movies (over-fetch + filter)
-               ▼
-        32 ranking features per candidate (statistics + scores of all models)
-               │
-               ▼
-        XGBoost LambdaMART ranker, trained only on data before the cutoff
-               │
-               ▼
-        MMR re-ranking, genre similarity, lambda = 0.9 ──> top-10
-```
+The [original experiment](REPORT.md) used an **Intel Core i5-13450HX laptop CPU**.
+The project setup was Windows 11 and Python 3.11. The RTX 3050 was used for training.
+The historical timing files do not record exact runtime builds or thread counts.
 
-The retriever, ranker, N and lambda were chosen on validation users and are read from the
-experiment outputs (`checkpoints/ranking/ranking_meta.json` written by `run_ranking.py`,
-`results/tables/diversity_selected.json`), not hard-coded. One request
-takes 18.7 ms on a laptop CPU (19.2 ms with the history read from PostgreSQL).
+| History source | Requests | Mean | p95 |
+|---|---:|---:|---:|
+| [In memory](results/tables/final_pipeline_latency.json) | 200 | 18.7 ms | 22.3 ms |
+| [PostgreSQL](results/tables/final_pipeline_latency_db.json) | 200 | 19.2 ms | 22.8 ms |
+
+[The benchmark](scripts/evaluate_pipeline.py) samples test users without replacement
+(seed 0) and processes one request at a time with models already loaded. It measures
+history lookup, exact search and filtering, feature construction, XGBoost and MMR
+for 200 candidates and ten outputs. The [timer](src/recsysx/pipeline.py) stops before
+score formatting. Startup, HTTP, queueing and database writes are outside the measurement.
+Features and ranking account for about 15.2 ms of the 18.7 ms in-memory mean.
+
+After [training and evaluation](#evaluation), run `python scripts/evaluate_pipeline.py`
+or add `--use-db` after loading PostgreSQL. Each run updates the corresponding JSON
+above with stage timings, OS, processor information, package versions and sampling settings.
 
 ## Retrieval
 
@@ -181,12 +234,36 @@ The rankers below are trained on validation users (80% to fit, 20% to choose the
 
 XGBoost on 200 candidates was selected and raised test recall@20 from 0.1209 to 0.1434.
 
-That gain is partly optimistic. The validation users' labels come from the same period as the
-test users', and the ranker had learned period-specific trends: release year and recent popularity
-were its most important features after the retrieval rank. To measure this, a strictly temporal
-ranker was trained only on data before the cutoff, with all score models retrained on an earlier
-cutoff. It reaches 0.1329, so about half of the gain is real and half was information about
-the test period. The final pipeline uses the strictly temporal ranker.
+### Temporal leakage investigation
+
+**Why question 0.1434?** Validation and test users were disjoint, but their labels
+covered the same future period. A ranker could learn which releases became popular
+after the prediction date. Release year and recent popularity ranked immediately
+behind retrieval rank in [feature importance](results/tables/ranking_feature_importance.csv).
+That pattern prompted a timing check. Feature importance alone cannot establish leakage.
+
+**What changed?** [The temporal experiment](scripts/run_ranking_temporal.py) moved
+the training clock back while holding the test candidates and features fixed.
+
+| Time | Allowed use |
+|---|---|
+| Before T0 (70th percentile) | Retrain eight scoring models and build histories and features as of T0. |
+| T0 inclusive to T exclusive (80th percentile) | Use likes as ranker labels, holding out 20% of these users for early stopping. |
+| At T (2 Dec 2000) | Freeze the ranker and score candidates built from the normal pre-T snapshot. |
+| From T onward | Evaluate future likes on held-out test users. |
+
+**What survived?** In the [seed-42 comparison](results/tables/ranking_temporal_check.csv),
+retrieval scored 0.1209. Before MMR, the same-period ranker scored 0.1434 and the
+temporal ranker scored 0.1329. About **53% of the apparent gain remained**.
+The earlier window also changes the training population and data volume, so the
+0.0105 gap cannot be attributed entirely to leakage. The final result uses the
+temporal ranker followed by MMR.
+
+The ranker fit excludes post-T labels. Model settings, epoch budgets and pipeline
+choices still draw on the main validation experiment. A fully prospective estimate
+would repeat selection inside each historical window. Tests cover
+[boundary timestamps](tests/test_temporal_window.py) and
+[feature invariance to future ratings](tests/test_ranking_rerank.py).
 
 ## Graph ML
 

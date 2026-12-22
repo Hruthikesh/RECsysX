@@ -38,6 +38,8 @@ SCORE_MODELS = ["mf", "two_tower", "node2vec", "graphsage", "gat", "lightgcn", "
 
 
 def data_as_of(data: RecData, t0: int, sparse_max: int) -> RecData:
+    if t0 >= data.cutoff:
+        raise ValueError("T0 must be before the evaluation cutoff")
     inter = data.interactions
     before = inter[inter["timestamp"] < t0]
     window = inter[(inter["timestamp"] >= t0) & (inter["timestamp"] < data.cutoff) & inter["positive"]]
@@ -70,6 +72,8 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--set", nargs="*", default=[])
     args = ap.parse_args()
+    if not 0 < args.quantile < 1:
+        ap.error("--quantile must lie strictly between 0 and 1")
     set_seed(args.seed)
     cfg = load_config(overrides=args.set)
     device = get_device(cfg["device"])

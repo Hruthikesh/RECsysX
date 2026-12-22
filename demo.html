@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RecSysX • Movie recommendation explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#142c34;font:16px/1.5 system-ui}
+main{max-width:1000px;margin:auto;padding:4vh 4%}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #becdc9;padding-bottom:14px}
+b{font-weight:750}header b{font-size:21px}header span,small{font-size:13px;color:#48616b}
+h1{font-size:clamp(28px,4vw,44px);letter-spacing:-.045em;line-height:1.12;margin:28px 0 12px}
+p{margin:8px 0 20px}section{background:#102f38;color:white;border-radius:16px;padding:20px}
+nav,.controls,.summary{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.controls,.summary{justify-content:space-between}
+button,select{cursor:pointer;font:inherit;font-weight:600;background:#234852;color:white;border:1px solid #68848a;border-radius:8px;padding:9px 13px}
+button[aria-pressed=true]{background:#a0eed1;color:#103634;border-color:transparent}
+section p{margin:12px 0 0;color:#dbefed;font-size:15px}.summary{padding:20px 0 12px}.summary b{font-size:20px}
+article{display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:10px;border-top:1px solid #d3dcd7;padding:11px 6px}
+article small{display:block}article span{font-variant-numeric:tabular-nums;color:#50666b}em{font:600 12px system-ui;color:#006049;background:#cef3e0;padding:3px 7px;border-radius:5px;margin-left:8px;white-space:nowrap}
+footer{margin:22px 0;color:#48616b;font-size:14px}a{color:#006450}
+@media(max-width:600px){button,select{font-size:14px;padding:8px}section{padding:14px}article{grid-template-columns:20px 1fr auto;font-size:14px}article span{font-size:12px}header span{max-width:155px;text-align:right}}
+</style>
+<main>
+<header><b>RecSysX</b><span>MovieLens 1M &nbsp; / &nbsp; Offline replay</span></header>
+<h1>Which movies made the cut?</h1>
+<p>Choose a viewer and follow the same 200 candidates through three stages. A hit means the viewer later rated the movie 4 or 5 stars.</p>
+<section>
+<div class="controls"><select aria-label="Test viewer" id="viewer"></select>
+<nav aria-label="Recommendation stage"><button>1 · Hybrid</button><button>2 · XGBoost</button><button>3 · MMR</button></nav></div>
+<p id="explain"></p>
+</section>
+<div aria-live="polite">
+<div class="summary"><b id="score"></b><small id="context"></small></div>
+<div id="list"></div>
+</div>
+<footer>Ranks on the right show movement from the previous stage. A missing hit can mean the movie went unrated. These saved examples illustrate individual outcomes. The aggregate evaluation uses Recall@20 across 881 users. <a href="https://github.com/Hruthikesh/RECsysX">View experiment</a></footer>
+</main>
+<script>
+const profiles = /* DATA */[
+  {
+    "user": 1896,
+    "group": "warm",
+    "positives": 294,
+    "history": 163,
+    "movies": [
+      {
+        "title": "Shakespeare in Love (1998)",
+        "genres": "Comedy|Romance",
+        "hit": true,
+        "ranks": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "title": "Dead Man Walking (1995)",
+        "genres": "Drama",
+        "hit": false,
+        "ranks": [
+          2,
+          15,
+          null
+        ]
+      },
+      {
+        "title": "Being John Malkovich (1999)",
+        "genres": "Comedy",
+        "hit": true,
+        "ranks": [
+          3,
+          4,
+          5
+        ]
+      },
+      {
+        "title": "Life Is Beautiful (La Vita \u00e8 bella) (1997)",
+        "genres": "Comedy|Drama",
+        "hit": false,
+        "ranks": [
+          4,
+          5,
+          8
+        ]
+      },
+      {
+        "title": "Red Violin, The (Le Violon rouge) (1998)",
+        "genres": "Drama|Mystery",
+        "hit": false,
+        "ranks": [
+          5,
+          23,
+          null
+        ]
+      },
+      {
+        "title": "Almost Famous (2000)",
+        "genres": "Comedy|Drama",
+        "hit": false,
+        "ranks": [
+          6,
+          10,
+          null
+        ]
+      },
+      {
+        "title": "L.A. Confidential (1997)",
+        "genres": "Crime|Film-Noir|Mystery|Thriller",
+        "hit": true,
+        "ranks": [
+          7,
+          6,
+          4
+        ]
+      },
+      {
+        "title": "Sweet Hereafter, The (1997)",
+        "genres": "Drama",
+        "hit": true,
+        "ranks": [
+          8,
+          8,
+          10
+        ]
+      },
+      {
+        "title": "Saving Private Ryan (1998)",
+        "genres": "Action|Drama|War",
+        "hit": false,
+        "ranks": [
+          9,
+          11,
+          9
+        ]
+      },
+      {
+        "title": "Three Colors: Red (1994)",
+        "genres": "Drama",
+        "hit": false,
+        "ranks": [
+          10,
+          3,
+          2
+        ]
+      },
+      {
+        "title": "Chicken Run (2000)",
+        "genres": "Animation|Children's|Comedy",
+        "hit": true,
+        "ranks": [
+          20,
+          1,
+          1
+        ]
+      },
+      {
+        "title": "Sixth Sense, The (1999)",
+        "genres": "Thriller",
+        "hit": true,
+        "ranks": [
+          19,
+          7,
+          7
+        ]
+      },
+      {
+        "title": "Run Lola Run (Lola rennt) (1998)",
+        "genres": "Action|Crime|Romance",
+        "hit": false,
+        "ranks": [
+          36,
+          9,
+          6
+        ]
+      }
+    ]
+  },
+  {
+    "user": 663,
+    "group": "sparse",
+    "positives": 106,
+    "history": 22,
+    "movies": [
+      {
+        "title": "Star Wars: Episode IV - A New Hope (1977)",
+        "genres": "Action|Adventure|Fantasy|Sci-Fi",
+        "hit": true,
+        "ranks": [
+          1,
+          3,
+          3
+        ]
+      },
+      {
+        "title": "Terminator 2: Judgment Day (1991)",
+        "genres": "Action|Sci-Fi|Thriller",
+        "hit": true,
+        "ranks": [
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "title": "Star Wars: Episode VI - Return of the Jedi (1983)",
+        "genres": "Action|Adventure|Romance|Sci-Fi|War",
+        "hit": false,
+        "ranks": [
+          3,
+          4,
+          5
+        ]
+      },
+      {
+        "title": "Braveheart (1995)",
+        "genres": "Action|Drama|War",
+        "hit": true,
+        "ranks": [
+          4,
+          1,
+          1
+        ]
+      },
+      {
+        "title": "Terminator, The (1984)",
+        "genres": "Action|Sci-Fi|Thriller",
+        "hit": false,
+        "ranks": [
+          5,
+          14,
+          null
+        ]
+      },
+      {
+        "title": "Alien (1979)",
+        "genres": "Action|Horror|Sci-Fi|Thriller",
+        "hit": false,
+        "ranks": [
+          6,
+          21,
+          null
+        ]
+      },
+      {
+        "title": "Godfather, The (1972)",
+        "genres": "Action|Crime|Drama",
+        "hit": false,
+        "ranks": [
+          7,
+          7,
+          6
+        ]
+      },
+      {
+        "title": "Matrix, The (1999)",
+        "genres": "Action|Sci-Fi|Thriller",
+        "hit": false,
+        "ranks": [
+          8,
+          6,
+          7
+        ]
+      },
+      {
+        "title": "Die Hard (1988)",
+        "genres": "Action|Thriller",
+        "hit": false,
+        "ranks": [
+          9,
+          20,
+          null
+        ]
+      },
+      {
+        "title": "Jurassic Park (1993)",
+        "genres": "Action|Adventure|Sci-Fi",
+        "hit": true,
+        "ranks": [
+          10,
+          9,
+          9
+        ]
+      },
+      {
+        "title": "Erin Brockovich (2000)",
+        "genres": "Drama",
+        "hit": true,
+        "ranks": [
+          25,
+          5,
+          4
+        ]
+      },
+      {
+        "title": "Frequency (2000)",
+        "genres": "Drama|Thriller",
+        "hit": false,
+        "ranks": [
+          29,
+          8,
+          8
+        ]
+      },
+      {
+        "title": "Shawshank Redemption, The (1994)",
+        "genres": "Drama",
+        "hit": false,
+        "ranks": [
+          48,
+          10,
+          null
+        ]
+      },
+      {
+        "title": "Princess Bride, The (1987)",
+        "genres": "Action|Adventure|Comedy|Romance",
+        "hit": true,
+        "ranks": [
+          57,
+          11,
+          10
+        ]
+      }
+    ]
+  },
+  {
+    "user": 3,
+    "group": "cold",
+    "positives": 18,
+    "history": 0,
+    "movies": [
+      {
+        "title": "Star Wars: Episode IV - A New Hope (1977)",
+        "genres": "Action|Adventure|Fantasy|Sci-Fi",
+        "hit": true,
+        "ranks": [
+          1,
+          1,
+          1
+        ]
+      },
+      {
+        "title": "Butch Cassidy and the Sundance Kid (1969)",
+        "genres": "Action|Comedy|Western",
+        "hit": false,
+        "ranks": [
+          2,
+          21,
+          null
+        ]
+      },
+      {
+        "title": "Star Wars: Episode V - The Empire Strikes Back (1980)",
+        "genres": "Action|Adventure|Drama|Sci-Fi|War",
+        "hit": false,
+        "ranks": [
+          3,
+          4,
+          6
+        ]
+      },
+      {
+        "title": "Godfather, The (1972)",
+        "genres": "Action|Crime|Drama",
+        "hit": false,
+        "ranks": [
+          4,
+          7,
+          7
+        ]
+      },
+      {
+        "title": "Saving Private Ryan (1998)",
+        "genres": "Action|Drama|War",
+        "hit": true,
+        "ranks": [
+          5,
+          2,
+          3
+        ]
+      },
+      {
+        "title": "Silence of the Lambs, The (1991)",
+        "genres": "Drama|Thriller",
+        "hit": false,
+        "ranks": [
+          6,
+          9,
+          null
+        ]
+      },
+      {
+        "title": "L.A. Confidential (1997)",
+        "genres": "Crime|Film-Noir|Mystery|Thriller",
+        "hit": false,
+        "ranks": [
+          7,
+          3,
+          2
+        ]
+      },
+      {
+        "title": "Alien (1979)",
+        "genres": "Action|Horror|Sci-Fi|Thriller",
+        "hit": true,
+        "ranks": [
+          8,
+          14,
+          null
+        ]
+      },
+      {
+        "title": "Back to the Future (1985)",
+        "genres": "Comedy|Sci-Fi",
+        "hit": false,
+        "ranks": [
+          9,
+          10,
+          9
+        ]
+      },
+      {
+        "title": "Raiders of the Lost Ark (1981)",
+        "genres": "Action|Adventure",
+        "hit": true,
+        "ranks": [
+          10,
+          8,
+          8
+        ]
+      },
+      {
+        "title": "American Beauty (1999)",
+        "genres": "Comedy|Drama",
+        "hit": false,
+        "ranks": [
+          16,
+          5,
+          4
+        ]
+      },
+      {
+        "title": "Fargo (1996)",
+        "genres": "Crime|Drama|Thriller",
+        "hit": false,
+        "ranks": [
+          11,
+          6,
+          5
+        ]
+      },
+      {
+        "title": "Terminator 2: Judgment Day (1991)",
+        "genres": "Action|Sci-Fi|Thriller",
+        "hit": false,
+        "ranks": [
+          12,
+          11,
+          10
+        ]
+      }
+    ]
+  }
+]/* END */;
+const viewer = document.querySelector('#viewer');
+const buttons = [...document.querySelectorAll('button')];
+const notes = [
+  'FAISS finds unseen movies closest to the viewer’s hybrid graph embedding by inner product.',
+  'Temporal XGBoost reorders the pool using 32 features, including genre affinity, popularity and model scores.',
+  'MMR balances relevance with a penalty for genre overlap (λ = 0.9). Compare the order with XGBoost.'
+];
+let stage = 2;
+profiles.forEach((p,i)=>viewer.add(new Option(p.group.toUpperCase()+' · User '+p.user,i)));
+function render(){
+  const p = profiles[viewer.selectedIndex];
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===stage)));
+  document.querySelector('#explain').textContent=notes[stage];
+  const rows=p.movies.filter(m=>m.ranks[stage] && m.ranks[stage]<=10)
+                     .sort((a,b)=>a.ranks[stage]-b.ranks[stage]);
+  document.querySelector('#score').textContent=rows.filter(m=>m.hit).length+' hits in the top 10';
+  document.querySelector('#context').textContent=p.history+' prior ratings · '+p.positives+' later likes';
+  const list=document.querySelector('#list');
+  list.replaceChildren();
+  for(const m of rows){
+    const row=document.createElement('article');
+    const rank=m.ranks[stage], old=m.ranks[stage-1];
+    const number=document.createElement('span'), title=document.createElement('b');
+    const info=document.createElement('div'), genres=document.createElement('small');
+    const move=document.createElement('span');
+    number.textContent=rank;
+    title.textContent=m.title;
+    genres.textContent=m.genres.split('|').join(' · ');
+    info.append(title);
+    if(m.hit){
+      const tag=document.createElement('em');
+      tag.textContent='Hit';
+      info.append(tag);
+    }
+    info.append(genres);
+    move.textContent=stage===0?'':old===rank?'—':old+' → '+rank;
+    row.append(number,info,move);
+    list.append(row);
+  }
+}
+viewer.onchange=render;
+buttons.forEach((b,i)=>b.onclick=()=>{stage=i;render()});
+render();
+</script>
+</html>
