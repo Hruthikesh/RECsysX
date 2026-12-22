@@ -712,6 +712,6 @@ GPU kernels are not fully deterministic, so re-runs can differ in the third deci
 
 ## License
 
-Code: MIT ([LICENSE](LICENSE)). MovieLens-1M is under the GroupLens license (research use, no
-redistribution); see [data/README.md](data/README.md). Dataset citation: F. Maxwell Harper and
+See the repository [LICENSE](LICENSE) and the separate [MovieLens-1M terms](data/README.md).
+The project downloads the dataset locally. Dataset citation: F. Maxwell Harper and
 Joseph A. Konstan. 2015. The MovieLens Datasets: History and Context. ACM TiiS 5, 4, Article 19.
